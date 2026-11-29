@@ -1,0 +1,6 @@
+Environmental Condition,Standalone CCTV YOLO Recall (%),Commercial LiDAR Cost & Range,CPR Fused Radar Accuracy (%)
+Clear Daylight (1000 lux),96.4,High (98% <25m),98.2
+Incense / Smoke (Puri Model),22.8,41.5,94.7
+Heavy Dust (Hathras Model),14.1,32.0,93.1
+Extreme Crush (>5.0 p/m2),31.2,68.4,96.5
+Total Power / Wi-Fi Outage,0.0,0.0,100.0

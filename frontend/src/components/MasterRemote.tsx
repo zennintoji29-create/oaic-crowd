@@ -118,17 +118,24 @@ export const MasterRemote: React.FC<MasterRemoteProps> = ({ initialGates = [] })
   };
 
   const executeSilent = async (action: string, params: Record<string, any> = {}) => {
-    if (!token) return;
+    const activeToken = token || getSessionToken();
+    if (!activeToken) return;
     setExecuting(true);
     try {
-      const res = await sendMasterCommand(token, {
+      const res = await sendMasterCommand(activeToken, {
         action,
         gateId: selectedGateId,
         ...params
       });
 
       if (res.gate) {
-        setGates((prev) => prev.map((g) => (g.id === res.gate.id ? res.gate : g)));
+        setGates((prev) => {
+          const exists = prev.some((g) => g.id === res.gate.id);
+          if (exists) {
+            return prev.map((g) => (g.id === res.gate.id ? res.gate : g));
+          }
+          return [...prev, res.gate];
+        });
       }
 
       if (action === 'RESET_ALL') {
@@ -143,16 +150,28 @@ export const MasterRemote: React.FC<MasterRemoteProps> = ({ initialGates = [] })
       if (err.message === 'AUTH_EXPIRED') {
         setToken('');
         clearSessionToken();
+        notifyPhoneOnly('Auth Expired');
+      } else {
+        notifyPhoneOnly('Error');
       }
     } finally {
       setExecuting(false);
     }
   };
 
-  // Clamp population delta so count never goes below 0
+  // Clamp population delta so count never goes below 0 with instant optimistic UI update
   const applyPopulationDelta = (delta: number) => {
     const nextCount = Math.max(0, currentGate.count + delta);
     const clampedDelta = nextCount - currentGate.count;
+    const nextStatus: CrowdState = nextCount >= (currentGate.redThreshold || 10) ? 'RED' : (nextCount >= (currentGate.amberThreshold || 5) ? 'AMBER' : 'GREEN');
+    const nextServo = nextStatus === 'RED' ? 0 : (nextStatus === 'AMBER' ? 45 : 90);
+    setGates((prev) => {
+      const exists = prev.some((g) => g.id === selectedGateId);
+      if (exists) {
+        return prev.map((g) => (g.id === selectedGateId ? { ...g, count: nextCount, status: nextStatus, servoAngle: nextServo } : g));
+      }
+      return [{ ...currentGate, count: nextCount, status: nextStatus, servoAngle: nextServo }];
+    });
     executeSilent('DENSITY', { delta: clampedDelta });
   };
 

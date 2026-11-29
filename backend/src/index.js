@@ -140,6 +140,12 @@ function updateControlLogic(overrideCount) {
 setInterval(() => {
   hardwareManager.checkTimeouts();
 
+  // If a Master Remote override / demo lock is active, do NOT let the stale-telemetry
+  // watchdog reset currentCount to 0 or push the system back to GREEN!
+  if (hardwareManager.demoState?.active) {
+    return;
+  }
+
   const { clearedZones, clearedGates } = storage.clearStaleTelemetry(config.staleTelemetryResetMs);
   if (clearedZones.length > 0 || clearedGates.length > 0) {
     if (!hardwareState.lastCameraPing || Date.now() - hardwareState.lastCameraPing >= config.staleTelemetryResetMs) {
@@ -364,7 +370,12 @@ app.post('/api/telemetry', requireDeviceAuth, (req, res) => {
     }
     console.log('[CPR-Backend] Camera reconnected. Primary AI Vision mode restored.');
   }
-  updateControlLogic(targetCount);
+
+  // Only let automatic camera updates drive hardware actuators if Master Remote / Demo override is NOT actively holding
+  if (!hardwareManager.demoState.active) {
+    updateControlLogic(targetCount);
+  }
+
   hardwareManager.onYoloTelemetry({
     count: targetCount,
     density: parsed.data.density,
@@ -447,7 +458,7 @@ function computeFallbackEstimate(sensors) {
 function applyHardwareFallbackTelemetry(device) {
   const mode = hardwareManager.operatingMode;
   if (!device || (mode !== 'HARDWARE_FALLBACK' && mode !== 'COMBINED_DEMO')) return;
-  if (hardwareManager.yoloState?.cameraHealthy) return;
+  if (hardwareManager.yoloState?.cameraHealthy || hardwareManager.demoState.active) return;
   const estCount = computeFallbackEstimate(device.sensors);
   const zoneId = device.zoneId || 'zone-entry-a';
   const state = estCount >= 10 ? 'RED' : (estCount >= 5 ? 'AMBER' : 'GREEN');
@@ -1242,6 +1253,7 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
 
   // 1. Gate Override (0°, 45°, 90°, AUTO)
   if (action === 'OVERRIDE' && manualState) {
+    hardwareManager.demoState = { active: true, alertLevel: manualState === '0' ? 'RED' : (manualState === '45' ? 'AMBER' : 'GREEN'), updatedAt: Date.now() };
     targetGate = storage.updateGateOverride(targetGate.id, manualState, email);
     if (targetGate.id === 'gate-a') {
       hardwareState.servoAngle = targetGate.servoAngle;
@@ -1252,6 +1264,7 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
   // 2. Relative Population/Density Adjustment (+1, -1, +5, -5)
   else if (action === 'DENSITY' && typeof delta === 'number') {
     targetGate = storage.updateGateDensity(targetGate.id, delta, email);
+    hardwareManager.demoState = { active: true, alertLevel: targetGate.status, updatedAt: Date.now() };
     if (targetGate.id === 'gate-a') {
       updateControlLogic(targetGate.count);
     }
@@ -1262,6 +1275,7 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
     const safeCount = Math.max(0, Math.min(50, count));
     const deltaCount = safeCount - targetGate.count;
     targetGate = storage.updateGateDensity(targetGate.id, deltaCount, email);
+    hardwareManager.demoState = { active: true, alertLevel: targetGate.status, updatedAt: Date.now() };
     if (targetGate.id === 'gate-a') {
       updateControlLogic(safeCount);
     }
@@ -1270,6 +1284,9 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
   // 4. Direct Gate State Setting (GREEN / AMBER / RED)
   else if (action === 'SET_STATE' && state) {
     targetGate.status = state;
+    targetGate.isManualOverride = true;
+    targetGate.manualState = state === 'RED' ? 'FORCE_LOCK' : (state === 'AMBER' ? 'FORCE_METER' : 'FORCE_OPEN');
+    hardwareManager.demoState = { active: true, alertLevel: state, updatedAt: Date.now() };
     if (state === 'RED') {
       targetGate.count = Math.max(targetGate.count, targetGate.redThreshold || 10);
       targetGate.density = 4.2;
@@ -1316,6 +1333,7 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
 
   // 7. Reset everything back to live data
   else if (action === 'RESET_ALL') {
+    hardwareManager.setDemoSimulation({ action: 'RESET' });
     const resetGates = storage.resetAllGates(email);
     hardwareState.currentCount = 0;
     hardwareState.cameraOnline = true;
@@ -1329,12 +1347,17 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
   }
 
   if (targetGate && targetGate.id === 'gate-a') {
-    hardwareManager.issueCommand({
-      type: 'SYNC_ALERT',
-      alertLevel: targetGate.status,
-      servoAngle: targetGate.servoAngle,
-      source: 'MASTER_REMOTE'
-    });
+    if (action === 'RESET_ALL') {
+      hardwareManager.setDemoSimulation({ action: 'RESET' });
+    } else {
+      hardwareManager.setDemoSimulation({ alertLevel: targetGate.status });
+      hardwareManager.issueCommand({
+        type: 'SYNC_ALERT',
+        alertLevel: targetGate.status,
+        servoAngle: targetGate.servoAngle,
+        source: 'MASTER_REMOTE'
+      });
+    }
   }
 
   // Inject telemetry point so dashboard charts reflect count without interruption
@@ -1594,6 +1617,7 @@ app.post('/api/simulate', requireMasterAuth, (req, res) => {
 
     if (targetGateId === 'gate-a') {
       updateControlLogic(c);
+      hardwareManager.setDemoSimulation({ alertLevel: state });
     }
 
     const gate = storage.getGate(targetGateId);

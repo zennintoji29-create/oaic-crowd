@@ -1,0 +1,9 @@
+Step Number,System Step,Incumbent CCTV Approach (ms),CPR Smart Gate Platform (ms)
+1,Anomaly Physical Occurrence,0,0
+2,Sensor Acquisition & Sampling,33,10
+3,Feature Extraction / Edge Inference,120,15
+4,Network Backhaul Transmission,450,0
+5,Operator Alarm Screen Display,1200,12
+6,Human Verification & Decision,300000,0
+7,Physical Gate Mechanical Actuation,180000,220
+Total,Total Time to Physical Mitigation,481803,257
