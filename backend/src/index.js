@@ -140,6 +140,12 @@ function updateControlLogic(overrideCount) {
 setInterval(() => {
   hardwareManager.checkTimeouts();
 
+  // If a Master Remote override / demo lock is active, do NOT let the stale-telemetry
+  // watchdog reset currentCount to 0 or push the system back to GREEN!
+  if (hardwareManager.demoState?.active) {
+    return;
+  }
+
   const { clearedZones, clearedGates } = storage.clearStaleTelemetry(config.staleTelemetryResetMs);
   if (clearedZones.length > 0 || clearedGates.length > 0) {
     if (!hardwareState.lastCameraPing || Date.now() - hardwareState.lastCameraPing >= config.staleTelemetryResetMs) {
@@ -1278,6 +1284,8 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
   // 4. Direct Gate State Setting (GREEN / AMBER / RED)
   else if (action === 'SET_STATE' && state) {
     targetGate.status = state;
+    targetGate.isManualOverride = true;
+    targetGate.manualState = state === 'RED' ? 'FORCE_LOCK' : (state === 'AMBER' ? 'FORCE_METER' : 'FORCE_OPEN');
     hardwareManager.demoState = { active: true, alertLevel: state, updatedAt: Date.now() };
     if (state === 'RED') {
       targetGate.count = Math.max(targetGate.count, targetGate.redThreshold || 10);

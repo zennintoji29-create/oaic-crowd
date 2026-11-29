@@ -1026,18 +1026,18 @@ class StorageManager {
     gate.density = Math.max(0, Number((gate.count / 4.0).toFixed(2)));
     gate.riskScore = Math.min(100, Math.round(gate.count * 7));
     gate.status = gate.count >= gate.redThreshold ? 'RED' : (gate.count >= gate.amberThreshold ? 'AMBER' : 'GREEN');
+    gate.isManualOverride = true;
+    gate.manualState = gate.status === 'RED' ? 'FORCE_LOCK' : (gate.status === 'AMBER' ? 'FORCE_METER' : 'FORCE_OPEN');
 
-    if (!gate.isManualOverride) {
-      if (gate.status === 'RED') {
-        gate.servoAngle = 0;
-        gate.servoStatus = 'CLOSED (LOCKED)';
-      } else if (gate.status === 'AMBER') {
-        gate.servoAngle = 45;
-        gate.servoStatus = 'METERED (PARTIAL)';
-      } else {
-        gate.servoAngle = 90;
-        gate.servoStatus = 'OPEN';
-      }
+    if (gate.status === 'RED') {
+      gate.servoAngle = 0;
+      gate.servoStatus = 'CLOSED (LOCKED)';
+    } else if (gate.status === 'AMBER') {
+      gate.servoAngle = 45;
+      gate.servoStatus = 'METERED (PARTIAL)';
+    } else {
+      gate.servoAngle = 90;
+      gate.servoStatus = 'OPEN';
     }
 
     gate.lastUpdated = Date.now();
