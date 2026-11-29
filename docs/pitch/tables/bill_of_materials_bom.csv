@@ -1,0 +1,11 @@
+Item No,Component,Model / Specification,Quantity,Unit Cost (INR)
+1,Edge Microcontroller,ESP32 DevKit V4 Dual-Core 240MHz,1,450
+2,24 GHz FMCW Radar,HLK-LD2410C mmWave Module (8 Gates),1,520
+3,Laser Time-of-Flight (ToF),VL53L0X Laser Ranging I2C Sensor,1,240
+4,Directional Break-Beams,Modulated NPN Infrared Pair (Staggered),2,180
+5,Gate Actuator (Prototype),SG90 Metal Gear 9g Micro Servo,1,160
+6,Off-Grid Telemetry Module,Ra-02 SX1278 433MHz LoRa SPI Transceiver,1,380
+7,Stanchion Chassis & Wiring,Custom Acrylic / Polycarbonate Fabrication,1,250
+8,Power Regulation Board,Buck Converter 5V/3A + Battery Mount,1,120
+Total Prototype Cost,Complete Edge Sensor Pod,Prototype Build,1,2300
+Commercial Comparison,Commercial Turnstile + PTZ + GPU,Enterprise Solution,1,840000
