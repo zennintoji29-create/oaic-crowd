@@ -1,0 +1,10 @@
+Component,Physical Mounting Location,Connected Processor,Primary Purpose & Physics Rationale,Communication Protocol
+Overhead Camera,4-6m above corridor on truss gantry,Edge Computer (Python YOLO11n),Planar density via homography; optical flow velocity variance,RTSP / USB 3.0 / WebRTC
+24 GHz FMCW Radar (HLK-LD2410C),Gate stanchion (1.5m height facing crowd),ESP32 Core 0,Penetrates smoke/dust; detects chest micro-vibrations and multi-gate stationary dwell,UART Serial (115200 baud)
+Laser Time-of-Flight (VL53L0X),Center of gate barrier at chest level,ESP32 Core 0,Millimeter front-queue compression ranging (<150mm triggers jam alert),I2C Bus (0x29 400kHz)
+Dual IR Break-Beams,Corridor sidewalls (staggered 15cm apart),ESP32 GPIO Interrupts,Fast directional in/out counting; hardware debounce prevents flutter noise,GPIO Interrupt (Active LOW)
+Smart Gate Servo (SG90 / Drop-Arm),Stanchion pivot axis,ESP32 Core 1,Physical flow metering: 0 deg (open) 45 deg (50% throttle) 90 deg (inflow block),Hardware PWM (50Hz 16-bit)
+Off-Grid Telemetry (Ra-02 LoRa),Top of gate stanchion,ESP32 Core 1,3-5 km wireless telemetry to command post without cellular/Wi-Fi reliance,SPI Bus (433/868 MHz)
+Central Telemetry Hub,Incident Command Room (Server),Node.js / Express,In-memory circular telemetry buffer; broadcasts WebSocket state,Native WebSockets (ws://)
+Operator Dashboard,Desktop monitor in Command Center,Web Browser (React 18),Dual-gate monitoring radar polar plots homography calibration digital twin,HTTP REST / WebSockets
+Master Controller,Presenter smartphone in hand,Mobile Browser,Silent WebSocket remote trigger (Surge Smoke E-Stop) for live judge demonstrations,Secure WebSocket (/controller)
