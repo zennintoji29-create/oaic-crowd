@@ -1,0 +1,615 @@
+================================================================================
+CROWD PRESSURE RADAR (CPR) — COMPLETE ESP32 HARDWARE CODE EXPORT
+Project: Crowd Pressure Radar (CPR) - Smart Crowd Early Warning & Gate Control
+Generated: November 2026
+Contains:
+  1. Full Source: ESP32 #1 TRANSMITTER (Wi-Fi + Sensors + LoRa SX1278)
+  2. Full Source: ESP32 #2 RECEIVER (LoRa SX1278 + LEDs + Active Buzzer)
+  3. Complete Pinout & Wiring Tables
+  4. Arduino IDE Setup, Required Libraries & Flashing Guide
+  5. Serial Monitor Output & Troubleshooting
+================================================================================
+
+================================================================================
+PART 1: ESP32 #1 — TRANSMITTER (Wi-Fi + Sensors + LoRa + OLED)
+================================================================================
+File path in repo: CPR-AI/esp32/esp32_1_transmitter_wifi/esp32_1_transmitter_wifi.ino
+
+Role:
+- Reads HLK-LD2410C 24GHz mmWave radar (human presence / energy)
+- Reads VL53L0X Laser Time-of-Flight sensor (distance in mm)
+- Reads LDR photoresistor (ambient lighting check)
+- Updates local 0.96" SSD1306 I2C OLED display (live counts & alert level)
+- Connects to Wi-Fi (SSID: Subhu145) with auto-reconnect throttling
+- Sends HTTP/HTTPS JSON registration and 3-second heartbeat to CPR Backend
+- Receives dynamic alert level (GREEN / AMBER / RED) from CPR Backend response
+- Broadcasts LoRa 433MHz RF packet ("CPR,<seq>,<ldr>,<distance>,<presence>,<alert>")
+  every 1 second to ESP32 #2 (Receiver)
+
+----------------------------------- CODE START -----------------------------------
+/*
+ * =============================================================================
+ * CPR (Crowd Pressure Radar) — ESP32 #1: TRANSMITTER (Wi-Fi + Sensors + LoRa)
+ * =============================================================================
+ * Exact Pin Map:
+ *   LoRa SX1278 : SCK=18, MISO=19, MOSI=23, NSS=13, RST=27, DIO0=26 (3.3V)
+ *   OLED 0x3C   : SDA=21, SCL=22 (3.3V)
+ *   VL53L0X ToF : SDA=21, SCL=22 (3.3V)
+ *   HLK-LD2410C : TX->16, RX->17, OUT=32 (5V VCC, Common GND)
+ *   LDR Analog  : AO=34
+ *
+ * Features:
+ *   1. Reads HLK-LD2410C presence, VL53L0X ToF distance (mm), and LDR light level
+ *   2. Shows live status + dashboard alert level on SSD1306 OLED
+ *   3. Connects to Wi-Fi and sends /api/hardware/register + /api/hardware/heartbeat
+ *      every 3 seconds to your CPR Backend (local PC IP or Render URL)
+ *   4. Broadcasts LoRa packet ("CPR,<seq>,<ldr>,<distance>,<presence>,<alert>")
+ *      for ESP32 #2 (Receiver)
+ * =============================================================================
+ */
+
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <Wire.h>
+#include <SPI.h>
+#include <LoRa.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Adafruit_VL53L0X.h>
+
+// -----------------------------------------------------------------------------
+// 1. WI-FI & BACKEND CONFIG (EDIT THESE BEFORE UPLOADING)
+// -----------------------------------------------------------------------------
+const char* WIFI_SSID    = "Subhu145";
+const char* WIFI_PASS    = "subhansu";
+
+// Use your PC's local IP when testing locally (e.g. "http://192.168.1.105:3000")
+// OR your Render HTTPS URL (e.g. "https://oaic-crowd.onrender.com")
+const char* BACKEND_BASE = "https://oaic-crowd.onrender.com";
+const char* DEVICE_KEY   = "cpr-secret-key-2026";
+const char* DEVICE_ID    = "cpr-esp32-tx-01";
+const char* ZONE_ID      = "zone-entry-a";
+const char* FW_VERSION   = "4.1.0";
+
+// -----------------------------------------------------------------------------
+// 2. HARDWARE PINS (MATCHING YOUR WIRING)
+// -----------------------------------------------------------------------------
+#define LORA_SCK   18
+#define LORA_MISO  19
+#define LORA_MOSI  23
+#define LORA_SS    13
+#define LORA_RST   27
+#define LORA_DIO0  26
+
+#define HLK_OUT    32
+#define HLK_RX     16
+#define HLK_TX     17
+#define LDR_PIN    34
+
+#define OLED_ADDR  0x3C
+
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+Adafruit_VL53L0X tof = Adafruit_VL53L0X();
+
+bool oledReady = false;
+bool tofReady  = false;
+bool loraReady = false;
+bool registeredWithBackend = false;
+
+unsigned long sequenceNumber = 0;
+unsigned long lastLoopMs = 0;
+unsigned long lastBackendMs = 0;
+String dashboardAlertLevel = "GREEN";
+
+// Helper for HTTP or HTTPS POST
+int postJson(const String& url, const String& payload, String& responseOut) {
+  HTTPClient http;
+  WiFiClientSecure secureClient;
+  bool isHttps = url.startsWith("https://");
+
+  if (isHttps) {
+    secureClient.setInsecure(); // Allow Render/cloud HTTPS without cert bundle
+    if (!http.begin(secureClient, url)) return -1;
+  } else {
+    if (!http.begin(url)) return -1;
+  }
+
+  http.setTimeout(6000);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("x-device-key", DEVICE_KEY);
+
+  int code = http.POST(payload);
+  if (code > 0) {
+    responseOut = http.getString();
+  }
+  http.end();
+  return code;
+}
+
+void registerDevice() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  String caps = "[\"HLK-LD2410C\",\"VL53L0X\",\"LDR\",\"SSD1306\"";
+  if (loraReady) caps += ",\"SX1278_LORA\"";
+  caps += "]";
+
+  String body = "{";
+  body += "\"deviceId\":\"" + String(DEVICE_ID) + "\",";
+  body += "\"zoneId\":\"" + String(ZONE_ID) + "\",";
+  body += "\"role\":\"TRANSMITTER_SENSOR\",";
+  body += "\"firmwareVersion\":\"" + String(FW_VERSION) + "\",";
+  body += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
+  body += "\"capabilities\":" + caps;
+  body += "}";
+
+  String resp;
+  int code = postJson(String(BACKEND_BASE) + "/api/hardware/register", body, resp);
+  if (code >= 200 && code < 300) {
+    registeredWithBackend = true;
+    Serial.println("[WIFI] Registered with CPR Backend!");
+  } else {
+    Serial.printf("[WIFI] Register failed (HTTP %d)\n", code);
+  }
+}
+
+void sendHeartbeat(int presence, int distanceMm, int ldrRaw) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!registeredWithBackend) {
+    registerDevice();
+  }
+
+  String tofVal = (distanceMm >= 0) ? String(distanceMm) : "null";
+  String body = "{";
+  body += "\"deviceId\":\"" + String(DEVICE_ID) + "\",";
+  body += "\"zoneId\":\"" + String(ZONE_ID) + "\",";
+  body += "\"uptimeSec\":" + String(millis() / 1000) + ",";
+  body += "\"wifiRssi\":" + String(WiFi.RSSI()) + ",";
+  body += "\"firmwareVersion\":\"" + String(FW_VERSION) + "\",";
+  body += "\"sensors\":{";
+  body += "\"presenceDetected\":" + String(presence == 1 ? "true" : "false") + ",";
+  body += "\"radarEnergy\":" + String(presence ? 75 : 5) + ",";
+  body += "\"radarOnline\":true,";
+  body += "\"tofDistanceMm\":" + tofVal + ",";
+  body += "\"tofOnline\":" + String(tofReady ? "true" : "false");
+  body += "}}";
+
+  String resp;
+  int code = postJson(String(BACKEND_BASE) + "/api/hardware/heartbeat", body, resp);
+  if (code >= 200 && code < 300) {
+    if (resp.indexOf("\"alertLevel\":\"RED\"") >= 0) {
+      dashboardAlertLevel = "RED";
+    } else if (resp.indexOf("\"alertLevel\":\"AMBER\"") >= 0) {
+      dashboardAlertLevel = "AMBER";
+    } else if (resp.indexOf("\"alertLevel\":\"GREEN\"") >= 0) {
+      dashboardAlertLevel = "GREEN";
+    }
+    Serial.printf("[WIFI] Heartbeat OK (%d) | Alert=%s\n", code, dashboardAlertLevel.c_str());
+  } else {
+    Serial.printf("[WIFI] Heartbeat error: HTTP %d\n", code);
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Serial.println("\n=== CPR ESP32 #1 TRANSMITTER BOOTING ===");
+
+  pinMode(HLK_OUT, INPUT);
+  pinMode(LDR_PIN, INPUT);
+  Wire.begin(21, 22);
+
+  // 1. OLED
+  oledReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
+  if (oledReady) {
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println("CPR TRANSMITTER");
+    display.println("Connecting Wi-Fi...");
+    display.display();
+  }
+  Serial.println(oledReady ? "[OK] OLED 0x3C" : "[WARN] OLED not found");
+
+  // 2. VL53L0X ToF
+  tofReady = tof.begin();
+  Serial.println(tofReady ? "[OK] VL53L0X ToF" : "[WARN] VL53L0X not found");
+
+  // 3. LoRa SX1278 (433 MHz)
+  SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS);
+  LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
+  loraReady = LoRa.begin(433E6);
+  if (loraReady) {
+    LoRa.setTxPower(17);
+    LoRa.setSpreadingFactor(7);
+    LoRa.setSignalBandwidth(125E3);
+    LoRa.setCodingRate4(5);
+    Serial.println("[OK] LoRa SX1278 433MHz");
+  } else {
+    Serial.println("[WARN] LoRa not detected (Wi-Fi telemetry will still run)");
+  }
+
+  // 4. Wi-Fi Connection
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.print("[WIFI] Connecting");
+  unsigned long startWait = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startWait < 12000) {
+    delay(400);
+    Serial.print(".");
+  }
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("[WIFI] Connected! IP: ");
+    Serial.println(WiFi.localIP());
+    registerDevice();
+  } else {
+    Serial.println("[WARN] Wi-Fi not connected yet (will retry automatically)");
+  }
+
+  Serial.println("CPR HARDWARE READY");
+}
+
+void loop() {
+  if (millis() - lastLoopMs < 1000) return;
+  lastLoopMs = millis();
+
+  // Read Sensors
+  int presence = digitalRead(HLK_OUT);
+  int ldrRaw   = analogRead(LDR_PIN);
+  int distance = -1;
+
+  if (tofReady) {
+    VL53L0X_RangingMeasurementData_t measurement;
+    tof.rangingTest(&measurement, false);
+    if (measurement.RangeStatus != 4) {
+      distance = measurement.RangeMilliMeter;
+    }
+  }
+
+  sequenceNumber++;
+
+  // Serial Debug
+  Serial.println("----------------------");
+  Serial.printf("Seq: %lu | HLK: %s | ToF: %d mm | LDR: %d | WiFi: %s\n",
+                sequenceNumber,
+                presence ? "PRESENT" : "CLEAR",
+                distance,
+                ldrRaw,
+                WiFi.status() == WL_CONNECTED ? "OK" : "OFF");
+
+  // Update OLED
+  if (oledReady) {
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.printf("CPR TX | %s\n", WiFi.status() == WL_CONNECTED ? "WIFI OK" : "NO WIFI");
+    display.println("---------------------");
+    display.setTextSize(2);
+    display.printf("RADAR:%s\n", presence ? "1+" : "0");
+    display.setTextSize(1);
+    display.printf("ToF : %s\n", distance >= 0 ? (String(distance) + " mm").c_str() : "N/A");
+    display.printf("LDR : %d | LoRa:%s\n", ldrRaw, loraReady ? "OK" : "NO");
+    display.printf("GATE: %s\n", dashboardAlertLevel.c_str());
+    display.display();
+  }
+
+  // Send LoRa Packet for ESP32 #2 Receiver (every 1s)
+  if (loraReady) {
+    String packet =
+      "CPR," +
+      String(sequenceNumber) + "," +
+      String(ldrRaw) + "," +
+      String(distance) + "," +
+      String(presence) + "," +
+      dashboardAlertLevel;
+
+    LoRa.beginPacket();
+    LoRa.print(packet);
+    int res = LoRa.endPacket();
+    Serial.printf("[LORA] %s -> %s\n", packet.c_str(), res == 1 ? "TX OK" : "TX FAIL");
+  }
+
+  // Send Wi-Fi Heartbeat to CPR Backend (every 3s)
+  if (millis() - lastBackendMs >= 3000) {
+    lastBackendMs = millis();
+    if (WiFi.status() == WL_CONNECTED) {
+      sendHeartbeat(presence, distance, ldrRaw);
+    } else {
+      static unsigned long lastRetryMs = 0;
+      if (millis() - lastRetryMs >= 15000) {
+        lastRetryMs = millis();
+        Serial.printf("[WIFI] Still connecting (status=%d). Check 2.4GHz band & SSID/pass.\n", (int)WiFi.status());
+        WiFi.disconnect(false);
+        WiFi.begin(WIFI_SSID, WIFI_PASS);
+      }
+    }
+  }
+}
+------------------------------------ CODE END ------------------------------------
+
+
+================================================================================
+PART 2: ESP32 #2 — RECEIVER (LoRa + LEDs + Active Buzzer)
+================================================================================
+File path in repo: CPR-AI/esp32/esp32_2_receiver_lora/esp32_2_receiver_lora.ino
+
+Role:
+- Listens continuously for 433MHz LoRa packets from ESP32 #1 (Transmitter)
+- Parses: CPR,<seq>,<ldr>,<distance>,<presence>,<alertLevel>
+- Direct physical indicator output:
+    * GREEN: Green LED ON (GPIO 25), Buzzer SILENT
+    * AMBER: Yellow LED ON (GPIO 14), Gentle warning chirp every 2 seconds
+    * RED  : Red LED ON (GPIO 21), Rapid high-priority pulsing buzzer alarm (250ms)
+- Fail-Safe Watchdog: If no LoRa packet received for > 6 seconds, turns on Yellow LED
+  (WARN state) and silences buzzer to alert operator that the radio link is down.
+- Conflict-Free SPI: Yellow LED is wired to GPIO 14 (NOT GPIO 23), preserving VSPI MOSI.
+
+----------------------------------- CODE START -----------------------------------
+/*
+ * =============================================================================
+ * CPR (Crowd Pressure Radar) — ESP32 #2: RECEIVER (LoRa + LEDs + Buzzer)
+ * =============================================================================
+ * Pin Map (Conflict-Free — avoids LoRa VSPI GPIO 18, 19, 23):
+ *   LoRa SX1278 : SCK=18, MISO=19, MOSI=23, NSS=13, RST=27, DIO0=26
+ *   Buzzer      : GPIO 22
+ *   RED LED     : GPIO 21
+ *   GREEN LED   : GPIO 25
+ *   YELLOW LED  : GPIO 14  (moved off GPIO 23 so it doesn't conflict with LoRa MOSI)
+ *
+ * Behavior (driven by Dashboard / Master Remote / ESP32-1 over LoRa):
+ *   GREEN : Green LED ON, Buzzer OFF
+ *   AMBER : Yellow LED ON, short warning beep every 2s
+ *   RED   : Red LED ON, rapid critical alarm pulse
+ * =============================================================================
+ */
+
+#include <SPI.h>
+#include <LoRa.h>
+
+#define LORA_SCK    18
+#define LORA_MISO   19
+#define LORA_MOSI   23
+#define LORA_SS     13
+#define LORA_RST    27
+#define LORA_DIO0   26
+
+#define BUZZER_PIN  22
+#define RED_PIN     21
+#define GREEN_PIN   25
+#define YELLOW_PIN  14
+
+String currentAlert = "GREEN";
+unsigned long lastPacketMs = 0;
+unsigned long lastBuzzerStepMs = 0;
+bool receivedOnce = false;
+bool buzzerPulse = false;
+
+void setLights(bool r, bool y, bool g) {
+  digitalWrite(RED_PIN, r ? HIGH : LOW);
+  digitalWrite(YELLOW_PIN, y ? HIGH : LOW);
+  digitalWrite(GREEN_PIN, g ? HIGH : LOW);
+}
+
+void updateOutputs() {
+  unsigned long now = millis();
+  if (currentAlert == "RED") {
+    setLights(true, false, false);
+    if (now - lastBuzzerStepMs >= 250) {
+      lastBuzzerStepMs = now;
+      buzzerPulse = !buzzerPulse;
+      digitalWrite(BUZZER_PIN, buzzerPulse ? HIGH : LOW);
+    }
+  } else if (currentAlert == "AMBER") {
+    setLights(false, true, false);
+    unsigned long phase = now % 2000;
+    digitalWrite(BUZZER_PIN, phase < 150 ? HIGH : LOW);
+  } else {
+    setLights(false, false, true);
+    digitalWrite(BUZZER_PIN, LOW);
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(RED_PIN, OUTPUT);
+  pinMode(YELLOW_PIN, OUTPUT);
+  pinMode(GREEN_PIN, OUTPUT);
+
+  digitalWrite(BUZZER_PIN, LOW);
+  setLights(false, false, false);
+
+  SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS);
+  LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
+
+  if (!LoRa.begin(433E6)) {
+    Serial.println("[ERROR] LoRa init failed!");
+    while (true) {
+      setLights(true, false, false);
+      delay(300);
+      setLights(false, false, false);
+      delay(300);
+    }
+  }
+
+  LoRa.setSpreadingFactor(7);
+  LoRa.setSignalBandwidth(125E3);
+  LoRa.setCodingRate4(5);
+
+  Serial.println("CPR RECEIVER READY (Waiting for LoRa packets)");
+  setLights(false, false, true);
+}
+
+void loop() {
+  int packetSize = LoRa.parsePacket();
+  if (packetSize) {
+    String packet = "";
+    while (LoRa.available()) {
+      packet += (char)LoRa.read();
+    }
+
+    unsigned long seq = 0;
+    int ldr = 0, distance = -1, presence = 0;
+    char alertBuf[16] = "GREEN";
+
+    int parsed = sscanf(
+      packet.c_str(),
+      "CPR,%lu,%d,%d,%d,%15s",
+      &seq, &ldr, &distance, &presence, alertBuf
+    );
+
+    if (parsed >= 4) {
+      lastPacketMs = millis();
+      receivedOnce = true;
+      currentAlert = String(alertBuf);
+      currentAlert.trim();
+
+      if (currentAlert != "RED" && currentAlert != "AMBER" && currentAlert != "GREEN") {
+        currentAlert = (presence == 1 && distance >= 0 && distance < 350) ? "AMBER" : "GREEN";
+      }
+
+      Serial.printf("[RX] %s | Alert=%s | RSSI=%d dBm\n",
+                    packet.c_str(), currentAlert.c_str(), LoRa.packetRssi());
+    }
+  }
+
+  if (receivedOnce && millis() - lastPacketMs > 6000) {
+    setLights(false, true, false);
+    digitalWrite(BUZZER_PIN, LOW);
+    Serial.println("[WARN] LoRa link lost (>6s)");
+    receivedOnce = false;
+  } else {
+    updateOutputs();
+  }
+}
+------------------------------------ CODE END ------------------------------------
+
+
+================================================================================
+PART 3: COMPLETE HARDWARE WIRING TABLES
+================================================================================
+
+--------------------------------------------------------------------------------
+ESP32 #1 (TRANSMITTER) PINOUT TABLE:
+--------------------------------------------------------------------------------
+Component           | Component Pin | ESP32 GPIO Pin | Voltage | Notes
+--------------------+---------------+----------------+---------+----------------
+Ra-02 LoRa SX1278   | VCC           | 3V3            | 3.3V    | DO NOT connect 5V!
+Ra-02 LoRa SX1278   | GND           | GND            | GND     | Common Ground
+Ra-02 LoRa SX1278   | SCK           | GPIO 18        | Logic   | VSPI Clock
+Ra-02 LoRa SX1278   | MISO          | GPIO 19        | Logic   | VSPI Data In
+Ra-02 LoRa SX1278   | MOSI          | GPIO 23        | Logic   | VSPI Data Out
+Ra-02 LoRa SX1278   | NSS (CS)      | GPIO 13        | Logic   | Chip Select
+Ra-02 LoRa SX1278   | RST           | GPIO 27        | Logic   | Module Reset
+Ra-02 LoRa SX1278   | DIO0          | GPIO 26        | Logic   | Packet RX/TX IRQ
+--------------------+---------------+----------------+---------+----------------
+SSD1306 OLED 0.96"  | VCC           | 3V3            | 3.3V    | I2C Address 0x3C
+SSD1306 OLED 0.96"  | GND           | GND            | GND     | Common Ground
+SSD1306 OLED 0.96"  | SDA           | GPIO 21        | I2C SDA | Shared I2C Bus
+SSD1306 OLED 0.96"  | SCL           | GPIO 22        | I2C SCL | Shared I2C Bus
+--------------------+---------------+----------------+---------+----------------
+VL53L0X Laser ToF   | VIN           | 3V3            | 3.3V    | Distance in mm
+VL53L0X Laser ToF   | GND           | GND            | GND     | Common Ground
+VL53L0X Laser ToF   | SDA           | GPIO 21        | I2C SDA | Shared I2C Bus
+VL53L0X Laser ToF   | SCL           | GPIO 22        | I2C SCL | Shared I2C Bus
+--------------------+---------------+----------------+---------+----------------
+HLK-LD2410C 24GHz   | VCC           | 5V (VIN)       | 5V      | Radar needs 5V!
+HLK-LD2410C 24GHz   | GND           | GND            | GND     | Common Ground
+HLK-LD2410C 24GHz   | OUT           | GPIO 32        | Logic   | High=Presence, Low=Empty
+HLK-LD2410C 24GHz   | TX            | GPIO 16 (RX2)  | Logic   | UART optional
+HLK-LD2410C 24GHz   | RX            | GPIO 17 (TX2)  | Logic   | UART optional
+--------------------+---------------+----------------+---------+----------------
+LDR Light Sensor    | AO            | GPIO 34        | Analog  | ADC1 Input-Only
+LDR Light Sensor    | VCC           | 3V3            | 3.3V    |
+LDR Light Sensor    | GND           | GND            | GND     |
+
+--------------------------------------------------------------------------------
+ESP32 #2 (RECEIVER) PINOUT TABLE:
+--------------------------------------------------------------------------------
+Component           | Component Pin | ESP32 GPIO Pin | Voltage | Notes
+--------------------+---------------+----------------+---------+----------------
+Ra-02 LoRa SX1278   | VCC           | 3V3            | 3.3V    | DO NOT connect 5V!
+Ra-02 LoRa SX1278   | GND           | GND            | GND     | Common Ground
+Ra-02 LoRa SX1278   | SCK           | GPIO 18        | Logic   | VSPI Clock
+Ra-02 LoRa SX1278   | MISO          | GPIO 19        | Logic   | VSPI Data In
+Ra-02 LoRa SX1278   | MOSI          | GPIO 23        | Logic   | VSPI Data Out
+Ra-02 LoRa SX1278   | NSS (CS)      | GPIO 13        | Logic   | Chip Select
+Ra-02 LoRa SX1278   | RST           | GPIO 27        | Logic   | Module Reset
+Ra-02 LoRa SX1278   | DIO0          | GPIO 26        | Logic   | Packet RX IRQ
+--------------------+---------------+----------------+---------+----------------
+Active Buzzer       | Positive (+)  | GPIO 22        | 3.3V    | Active 5V/3.3V buzzer
+Active Buzzer       | Negative (-)  | GND            | GND     | Common Ground
+--------------------+---------------+----------------+---------+----------------
+RED LED             | Anode (+)     | GPIO 21        | 3.3V    | Through 220R resistor
+RED LED             | Cathode (-)   | GND            | GND     | Common Ground
+--------------------+---------------+----------------+---------+----------------
+YELLOW LED          | Anode (+)     | GPIO 14        | 3.3V    | Through 220R resistor
+YELLOW LED          | Cathode (-)   | GND            | GND     | (Avoids GPIO 23 MOSI)
+--------------------+---------------+----------------+---------+----------------
+GREEN LED           | Anode (+)     | GPIO 25        | 3.3V    | Through 220R resistor
+GREEN LED           | Cathode (-)   | GND            | GND     | Common Ground
+
+
+================================================================================
+PART 4: ARDUINO IDE SETUP & COMPILATION INSTRUCTIONS
+================================================================================
+
+1. Board Package Installation:
+   - File -> Preferences -> Additional Board Manager URLs:
+     https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+   - Tools -> Board -> Boards Manager -> Search "esp32" -> Install "esp32 by Espressif Systems" (v2.0.x or v3.x).
+
+2. Board Selection:
+   - Tools -> Board -> ESP32 Arduino -> Select "ESP32 Dev Module"
+   - Upload Speed: 921600 (or 115200 if unstable)
+   - CPU Frequency: 240MHz (WiFi/BT)
+   - Flash Frequency: 80MHz
+   - Flash Mode: QIO
+   - Flash Size: 4MB (32Mb)
+   - Partition Scheme: Default 4MB with spiffs (1.2MB APP / 1.5MB SPIFFS)
+   - Port: Select COM port corresponding to your connected ESP32
+
+3. Required Libraries (Install via Tools -> Manage Libraries):
+   - "LoRa" by Sandeep Mistry (v0.8.0)
+   - "Adafruit SSD1306" by Adafruit (v2.5.7+)
+   - "Adafruit GFX Library" by Adafruit
+   - "Adafruit_VL53L0X" by Adafruit
+   - (Note: NO ArduinoJson library required! Code uses lightweight native String serialization).
+
+4. Flashing Sequence:
+   - Connect ESP32 #1 via USB -> Select COM port -> Click Upload -> Press & hold 'BOOT' button on ESP32 until "Connecting..." appears in Arduino IDE console.
+   - Connect ESP32 #2 via USB -> Select COM port -> Click Upload -> Hold 'BOOT' if needed.
+
+
+================================================================================
+PART 5: SERIAL MONITOR VERIFICATION & EXPECTED LOGS
+================================================================================
+
+On ESP32 #1 (Transmitter) Serial Monitor (115200 baud):
+------------------------------------------------------
+=== CPR ESP32 #1 TRANSMITTER BOOTING ===
+[OK] OLED 0x3C
+[OK] VL53L0X ToF
+[OK] LoRa SX1278 433MHz
+[WIFI] Connecting....
+[WIFI] Connected! IP: 192.168.1.105
+[WIFI] Registered with CPR Backend!
+CPR HARDWARE READY
+----------------------
+Seq: 1 | HLK: PRESENT | ToF: 275 mm | LDR: 312 | WiFi: OK
+[LORA] CPR,1,312,275,1,GREEN -> TX OK
+[WIFI] Heartbeat OK (200) | Alert=GREEN
+----------------------
+Seq: 2 | HLK: PRESENT | ToF: 274 mm | LDR: 310 | WiFi: OK
+[LORA] CPR,2,310,274,1,GREEN -> TX OK
+
+On ESP32 #2 (Receiver) Serial Monitor (115200 baud):
+----------------------------------------------------
+CPR RECEIVER READY (Waiting for LoRa packets)
+[RX] CPR,1,312,275,1,GREEN | Alert=GREEN | RSSI=-48 dBm
+[RX] CPR,2,310,274,1,GREEN | Alert=GREEN | RSSI=-47 dBm
+(When dashboard changes to RED, Red LED turns ON and buzzer starts pulsing rapidly at 250ms).
+================================================================================
