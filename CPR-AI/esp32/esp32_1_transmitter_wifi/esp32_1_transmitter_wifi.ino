@@ -34,8 +34,8 @@
 // -----------------------------------------------------------------------------
 // 1. WI-FI & BACKEND CONFIG (EDIT THESE BEFORE UPLOADING)
 // -----------------------------------------------------------------------------
-const char* WIFI_SSID    = "YOUR_WIFI_SSID";
-const char* WIFI_PASS    = "YOUR_WIFI_PASSWORD";
+const char* WIFI_SSID    = "Subhu145";
+const char* WIFI_PASS    = "subhansu";
 
 // Use your PC's local IP or Render HTTPS URL
 const char* BACKEND_BASE = "https://oaic-crowd.onrender.com";
@@ -391,10 +391,16 @@ void loop() {
   // Wi-Fi Heartbeat to CPR Backend (every 3s)
   if (millis() - lastBackendMs >= 3000) {
     lastBackendMs = millis();
-    if (WiFi.status() != WL_CONNECTED) {
-      WiFi.reconnect();
-    } else {
+    if (WiFi.status() == WL_CONNECTED) {
       sendHeartbeat(presence, distance, ldrRaw, stableState);
+    } else {
+      static unsigned long lastRetryMs = 0;
+      if (millis() - lastRetryMs >= 15000) {
+        lastRetryMs = millis();
+        Serial.printf("[WIFI] Still connecting (status=%d). Check 2.4GHz band & SSID/pass.\n", (int)WiFi.status());
+        WiFi.disconnect(false);
+        WiFi.begin(WIFI_SSID, WIFI_PASS);
+      }
     }
   }
 }
