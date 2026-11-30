@@ -316,14 +316,12 @@ class CPRPersonTracker:
 
             try:
                 cv2.imshow("CPR - Crowd Pressure Radar (Vision Engine)", frame)
-            except cv2.error as e:
-                # Fallback if headless OpenCV without highgui is loaded
-                pass
-            
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord('q'):
-                print("[CPR-Tracker] User requested shutdown.")
-                break
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('q'):
+                    print("[CPR-Tracker] User requested shutdown.")
+                    break
+            except Exception:
+                time.sleep(0.01)
 
         self.cleanup()
 

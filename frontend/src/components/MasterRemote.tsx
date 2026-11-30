@@ -16,7 +16,9 @@ import {
   sendMasterCommand,
   fetchGates,
   getSessionToken,
-  clearSessionToken
+  clearSessionToken,
+  isMasterUnlocked,
+  setMasterUnlocked
 } from '../lib/api';
 
 interface MasterRemoteProps {
@@ -25,7 +27,7 @@ interface MasterRemoteProps {
 
 export const MasterRemote: React.FC<MasterRemoteProps> = ({ initialGates = [] }) => {
   const [token, setToken] = useState<string>(() => getSessionToken() || '');
-  const [unlocked, setUnlocked] = useState<boolean>(false);
+  const [unlocked, setUnlocked] = useState<boolean>(() => isMasterUnlocked());
   const [pinInput, setPinInput] = useState<string>('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(false);
@@ -99,6 +101,7 @@ export const MasterRemote: React.FC<MasterRemoteProps> = ({ initialGates = [] })
       const res = await verifyOperatorPassword(pinInput);
       if (res.success) {
         setUnlocked(true);
+        setMasterUnlocked(true);
         setPinInput('');
         notifyPhoneOnly('Unlocked');
       } else {
@@ -113,6 +116,7 @@ export const MasterRemote: React.FC<MasterRemoteProps> = ({ initialGates = [] })
 
   const handleLogout = () => {
     setUnlocked(false);
+    setMasterUnlocked(false);
     setToken('');
     clearSessionToken();
   };
@@ -149,6 +153,8 @@ export const MasterRemote: React.FC<MasterRemoteProps> = ({ initialGates = [] })
     } catch (err: any) {
       if (err.message === 'AUTH_EXPIRED') {
         setToken('');
+        setUnlocked(false);
+        setMasterUnlocked(false);
         clearSessionToken();
         notifyPhoneOnly('Auth Expired');
       } else {
