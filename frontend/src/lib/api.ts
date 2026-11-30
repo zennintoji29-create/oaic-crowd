@@ -14,20 +14,81 @@ import {
 
 const API_BASE = (import.meta as any).env?.VITE_API_URL || '/api';
 const TOKEN_STORAGE_KEY = 'cpr_master_token';
+const MASTER_UNLOCKED_KEY = 'cpr_master_unlocked';
 
 export function getSessionToken(): string | null {
   if (typeof window === 'undefined') return null;
-  return sessionStorage.getItem(TOKEN_STORAGE_KEY);
+  // Read from localStorage first (persists across reloads/tabs/reboots), fallback to sessionStorage
+  let token = localStorage.getItem(TOKEN_STORAGE_KEY);
+  if (!token) {
+    token = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (token) {
+      try {
+        localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      } catch {}
+    }
+  }
+  if (!token) return null;
+
+  // Validate structural expiration
+  try {
+    const parts = token.split('.');
+    if (parts.length === 3) {
+      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
+        clearSessionToken();
+        return null;
+      }
+    }
+  } catch {
+    // Keep token if base64 parse fails and let backend validate
+  }
+
+  return token;
 }
 
 export function setSessionToken(token: string): void {
   if (typeof window === 'undefined') return;
-  sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+  try {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {}
+  try {
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {}
 }
 
 export function clearSessionToken(): void {
   if (typeof window === 'undefined') return;
-  sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  try {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(MASTER_UNLOCKED_KEY);
+  } catch {}
+  try {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    sessionStorage.removeItem(MASTER_UNLOCKED_KEY);
+  } catch {}
+}
+
+export function isMasterUnlocked(): boolean {
+  if (typeof window === 'undefined') return false;
+  const token = getSessionToken();
+  if (!token) return false;
+  return localStorage.getItem(MASTER_UNLOCKED_KEY) === 'true' || sessionStorage.getItem(MASTER_UNLOCKED_KEY) === 'true';
+}
+
+export function setMasterUnlocked(unlocked: boolean): void {
+  if (typeof window === 'undefined') return;
+  if (unlocked) {
+    try {
+      localStorage.setItem(MASTER_UNLOCKED_KEY, 'true');
+      sessionStorage.setItem(MASTER_UNLOCKED_KEY, 'true');
+    } catch {}
+  } else {
+    try {
+      localStorage.removeItem(MASTER_UNLOCKED_KEY);
+      sessionStorage.removeItem(MASTER_UNLOCKED_KEY);
+    } catch {}
+  }
 }
 
 export function getTokenExpiryMs(): number | null {
