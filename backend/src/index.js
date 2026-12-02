@@ -1253,15 +1253,43 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
 
   // 1. Gate Override (0°, 45°, 90°, AUTO)
   if (action === 'OVERRIDE' && manualState) {
-    hardwareManager.demoState = { active: true, alertLevel: manualState === '0' ? 'RED' : (manualState === '45' ? 'AMBER' : 'GREEN'), updatedAt: Date.now() };
     targetGate = storage.updateGateOverride(targetGate.id, manualState, email);
-    if (targetGate.id === 'gate-a') {
-      hardwareState.servoAngle = targetGate.servoAngle;
-      hardwareState.servoStatus = targetGate.servoStatus;
+    const gateMap = storage.getGateMap(email);
+    if (manualState === 'AUTO' || manualState === 'RESUME_AUTO') {
+      hardwareManager.demoState = { active: false, alertLevel: null, updatedAt: Date.now() };
+      const autoStatus = targetGate.count >= (targetGate.redThreshold || 10)
+        ? 'RED'
+        : (targetGate.count >= (targetGate.amberThreshold || 5) ? 'AMBER' : 'GREEN');
+      targetGate.status = autoStatus;
+      targetGate.servoAngle = autoStatus === 'RED' ? 0 : (autoStatus === 'AMBER' ? 45 : 90);
+      targetGate.servoStatus = autoStatus === 'RED' ? 'CLOSED (LOCKED)' : (autoStatus === 'AMBER' ? 'METERED (PARTIAL)' : 'OPEN');
+      gateMap.set(targetGate.id, targetGate);
+      if (email) storage.saveUserGates();
+      if (targetGate.id === 'gate-a') {
+        updateControlLogic(targetGate.count);
+      }
+    } else {
+      const overrideAlert =
+        (manualState === 'FORCE_LOCK' || manualState === 'EMERGENCY_LOCK' || manualState === '0') ? 'RED' :
+        (manualState === 'FORCE_METER' || manualState === '45') ? 'AMBER' : 'GREEN';
+      targetGate.status = overrideAlert;
+      gateMap.set(targetGate.id, targetGate);
+      if (email) storage.saveUserGates();
+      hardwareManager.demoState = { active: true, alertLevel: overrideAlert, updatedAt: Date.now() };
+      if (targetGate.id === 'gate-a') {
+        hardwareState.servoAngle = targetGate.servoAngle;
+        hardwareState.servoStatus = targetGate.servoStatus;
+        hardwareState.ledState = {
+          red: overrideAlert === 'RED',
+          yellow: overrideAlert === 'AMBER',
+          green: overrideAlert === 'GREEN'
+        };
+        hardwareState.buzzer = overrideAlert === 'RED';
+      }
     }
   }
 
-  // 2. Relative Population/Density Adjustment (+1, -1, +5, -5)
+  // 2. Relative Population/Density Adjustment (+1, -1, +5, -5, +10, -10, +30, -30)
   else if (action === 'DENSITY' && typeof delta === 'number') {
     targetGate = storage.updateGateDensity(targetGate.id, delta, email);
     hardwareManager.demoState = { active: true, alertLevel: targetGate.status, updatedAt: Date.now() };
@@ -1306,10 +1334,12 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
       targetGate.servoAngle = 90;
       targetGate.servoStatus = 'OPEN (90°)';
     }
+    targetGate.baseCount = targetGate.count;
     targetGate.lastUpdated = Date.now();
-    storage.gates.set(gateId, targetGate);
+    storage.getGateMap(email).set(targetGate.id, targetGate);
+    if (email) storage.saveUserGates();
 
-    if (gateId === 'gate-a') {
+    if (targetGate.id === 'gate-a') {
       updateControlLogic(targetGate.count);
     }
   }
@@ -1347,12 +1377,12 @@ app.post('/api/master/command', requireMasterAuth, (req, res) => {
   }
 
   if (targetGate && targetGate.id === 'gate-a') {
-    if (action === 'RESET_ALL') {
+    if (action === 'RESET_ALL' || (action === 'OVERRIDE' && (manualState === 'AUTO' || manualState === 'RESUME_AUTO'))) {
       hardwareManager.setDemoSimulation({ action: 'RESET' });
-    } else {
+    } else if (action !== 'SIMULATE_FAILOVER') {
       hardwareManager.setDemoSimulation({ alertLevel: targetGate.status });
       hardwareManager.issueCommand({
-        type: 'SYNC_ALERT',
+        type: targetGate.servoAngle === 0 ? 'GATE_CLOSE' : (targetGate.servoAngle === 45 ? 'GATE_METER' : 'GATE_OPEN'),
         alertLevel: targetGate.status,
         servoAngle: targetGate.servoAngle,
         source: 'MASTER_REMOTE'

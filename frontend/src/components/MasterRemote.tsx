@@ -411,9 +411,9 @@ export const MasterRemote: React.FC<MasterRemoteProps> = ({ initialGates = [] })
           </button>
         </div>
 
-        {/* Quick Buttons: -5, -1, +1, +5, +10, +30 */}
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-          {[-5, -1, 1, 5, 10, 30].map((val) => (
+        {/* Quick Buttons: -30, -10, -5, -1, +1, +5, +10, +30 */}
+        <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+          {[-30, -10, -5, -1, 1, 5, 10, 30].map((val) => (
             <button
               key={val}
               type="button"
